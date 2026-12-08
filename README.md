@@ -1,6 +1,6 @@
 # TD2RS
 
-TD2RS 0.2.1 is a Rust implementation of the TD2 1.1.0 LongOrfs/Predict workflow, using the original PSAURON/PyTorch installation for model inference.
+TD2RS 0.2.2 is a Rust implementation of the TD2 1.1.0 LongOrfs/Predict workflow, using the original PSAURON/PyTorch installation for model inference.
 
 ## Components
 
@@ -17,9 +17,9 @@ A Rust toolchain capable of the 2021 edition and a C++17 compiler for the NumPy-
 ```bash
 cargo build --release -p td2rs-cli
 mkdir -p bin
-ln -f target/release/td2rs-cli bin/TD2RS.LongOrfs
-ln -f target/release/td2rs-cli bin/TD2RS.Predict
-ln -f target/release/td2rs-cli bin/td2rs
+install -m755 target/release/td2rs-cli bin/TD2RS.LongOrfs
+install -m755 target/release/td2rs-cli bin/TD2RS.Predict
+install -m755 target/release/td2rs-cli bin/td2rs
 ```
 
 Run the Rust test suite with:
@@ -46,7 +46,6 @@ For Predict, `psauron` and its Python/PyTorch environment must be on PATH.
 | `-@N` | Always use N external CPU partitions, even when a GPU is available. |
 | No `-@`, GPU available | Use one external PSAURON GPU worker. |
 | No `-@`, no GPU | Use one external PSAURON CPU worker. |
-| No `-@`, `--psauron-cpu` | Force one CPU worker even when a GPU is available. |
 | `--reuse-psauron` | Reuse scores without GPU detection or model inference. |
 
 Explicit `-@N` always passes PSAURON `-c`; it is the measured multi-process CPU mode. Automatic GPU mode deliberately uses one worker to avoid multiple processes competing for the same GPU.
@@ -55,7 +54,7 @@ Each external CPU worker loads Python/PyTorch, so reduce `-@` on smaller machine
 
 ## Validated behavior
 
-TD2RS 0.2.1 passed 69 Rust workspace tests, including explicit-CPU, automatic-CPU and simulated-GPU runtime decisions. Clean-build MANE checks passed LongOrfs 3/3 and Predict 5/5 for omitted `-@`, explicit `-@4`, and `--psauron-cpu`; score reuse also passed with an empty PATH.
+TD2RS 0.2.2 passed 69 Rust workspace tests, including explicit-CPU, automatic-CPU and simulated-GPU runtime decisions. Clean-build MANE checks passed LongOrfs 3/3 and Predict 5/5 for omitted `-@`, explicit `-@4`; score reuse also passed with an empty PATH.
 
 The previous v0.1.0 release passed TD2 official pytest 109/109 and 71 Rust workspace tests. Its five interleaved Arabidopsis IsoSeq Predict comparisons passed the established tie-aware parity rules. Mean external Predict wall time was 48.175 seconds at 16 CPU partitions versus 158.292 seconds for TD2, a 3.285746x speedup, with 7239.543 MiB mean peak process-tree RSS and 33 processes.
 

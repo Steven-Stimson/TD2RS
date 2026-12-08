@@ -55,9 +55,6 @@ pub struct PredictArgs {
     /// Reuse an existing output-dir/psauron_score.csv (explicit opt-in).
     #[arg(long, default_value_t = false)]
     reuse_psauron: bool,
-    /// Force CPU when -@ is omitted; explicit -@ always implies CPU.
-    #[arg(long, default_value_t = false)]
-    psauron_cpu: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -154,7 +151,7 @@ fn run(mut args: PredictArgs) -> Result<(), String> {
 
     println!("Step 1: Running PSAURON. This can take awhile, set -v to track progress.");
     println!("Citation: M. J. Sommer, A. Zimin, S. L. Salzberg, PSAURON: a tool for assessing protein annotation across a broad range of species. NAR Genom. Bioinform. 7, lqae189 (2025).");
-    run_psauron(&mut args, &p_cds, &p_score, &output_dir)?;
+    run_psauron(&args, &p_cds, &p_score, &output_dir)?;
     let scores = load_scores(&p_score, args.psauron_all_frame, args.psauron_cutoff)?;
 
     let mut length_selected = BTreeSet::new();
@@ -863,7 +860,7 @@ fn psauron_command(args: &PredictArgs, input: &Path, output: &Path) -> Command {
     if args.verbose {
         cmd.arg("-v");
     }
-    if args.psauron_cpu {
+    if args.threads.is_some() {
         cmd.arg("-c");
     }
     cmd.env("PYTHONWARNINGS", "ignore");
@@ -873,13 +870,11 @@ fn psauron_command(args: &PredictArgs, input: &Path, output: &Path) -> Command {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct RuntimeChoice {
     threads: usize,
-    force_cpu: bool,
     use_gpu: bool,
 }
 
 fn choose_runtime(
     requested_threads: Option<usize>,
-    cpu_flag: bool,
     gpu_available: bool,
 ) -> Result<RuntimeChoice, String> {
     if requested_threads == Some(0) {
@@ -890,20 +885,17 @@ fn choose_runtime(
         // silently fan out multiple PyTorch workers onto the same GPU.
         return Ok(RuntimeChoice {
             threads,
-            force_cpu: true,
             use_gpu: false,
         });
     }
-    if cpu_flag || !gpu_available {
+    if !gpu_available {
         return Ok(RuntimeChoice {
             threads: 1,
-            force_cpu: true,
             use_gpu: false,
         });
     }
     Ok(RuntimeChoice {
         threads: 1,
-        force_cpu: false,
         use_gpu: true,
     })
 }
@@ -924,7 +916,7 @@ fn detect_psauron_gpu() -> Result<bool, String> {
             }
             Ok(output) => {
                 return Err(format!(
-                    "PyTorch GPU detection failed: {}; use -@N or --psauron-cpu for explicit CPU mode",
+                    "PyTorch GPU detection failed: {}; use -@N for explicit CPU mode",
                     String::from_utf8_lossy(&output.stderr).trim()
                 ));
             }
@@ -932,11 +924,11 @@ fn detect_psauron_gpu() -> Result<bool, String> {
             Err(e) => return Err(format!("failed to start {python} for GPU detection: {e}")),
         }
     }
-    Err("external auto mode requires Python with PyTorch on PATH; use -@N or --psauron-cpu for CPU mode".to_string())
+    Err("external auto mode requires Python with PyTorch on PATH; use -@N for CPU mode".to_string())
 }
 
 fn run_psauron(
-    args: &mut PredictArgs,
+    args: &PredictArgs,
     cds: &Path,
     score: &Path,
     output_dir: &Path,
@@ -951,13 +943,12 @@ fn run_psauron(
         println!("Reusing existing PSAURON scores at {}", score.display());
         return Ok(());
     }
-    let gpu_available = if args.threads.is_none() && !args.psauron_cpu {
+    let gpu_available = if args.threads.is_none() {
         detect_psauron_gpu()?
     } else {
         false
     };
-    let choice = choose_runtime(args.threads, args.psauron_cpu, gpu_available)?;
-    args.psauron_cpu = choice.force_cpu;
+    let choice = choose_runtime(args.threads, gpu_available)?;
     if choice.use_gpu {
         println!("Using external PSAURON: auto-detected GPU, one worker");
     } else if args.threads.is_some() {
@@ -1193,36 +1184,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn runtime_explicit_threads_always_force_cpu() {
+    fn runtime_explicit_threads_always_use_cpu() {
         for gpu in [false, true] {
-            let choice = choose_runtime(Some(8), false, gpu).unwrap();
+            let choice = choose_runtime(Some(8), gpu).unwrap();
             assert_eq!(choice.threads, 8);
-            assert!(choice.force_cpu);
             assert!(!choice.use_gpu);
         }
-        assert!(choose_runtime(Some(0), false, true).is_err());
+        assert!(choose_runtime(Some(0), true).is_err());
     }
-
     #[test]
     fn runtime_omitted_threads_use_single_gpu_when_available() {
-        let choice = choose_runtime(None, false, true).unwrap();
+        let choice = choose_runtime(None, true).unwrap();
         assert_eq!(choice.threads, 1);
-        assert!(!choice.force_cpu);
         assert!(choice.use_gpu);
     }
-
     #[test]
     fn runtime_omitted_threads_without_gpu_use_single_cpu() {
-        for cpu_flag in [false, true] {
-            let choice = choose_runtime(None, cpu_flag, false).unwrap();
-            assert_eq!(choice.threads, 1);
-            assert!(choice.force_cpu);
-            assert!(!choice.use_gpu);
-        }
-        let forced = choose_runtime(None, true, true).unwrap();
-        assert!(forced.force_cpu && !forced.use_gpu);
+        let choice = choose_runtime(None, false).unwrap();
+        assert_eq!(choice.threads, 1);
+        assert!(!choice.use_gpu);
     }
-
     #[test]
     fn cli_preserves_whether_threads_were_explicit() {
         let args = PredictArgs::try_parse_from(["TD2RS.Predict", "-t", "input.fa"])
@@ -1232,7 +1213,13 @@ mod tests {
             .expect("explicit CPU partitions");
         assert_eq!(args.threads, Some(3));
     }
-
+    #[test]
+    fn cli_rejects_removed_cpu_flag() {
+        assert!(
+            PredictArgs::try_parse_from(["TD2RS.Predict", "-t", "input.fa", "--psauron-cpu",])
+                .is_err()
+        );
+    }
     #[test]
     fn math_reference_values() {
         assert_eq!(er(0.0, 0.5), 0.0);
