@@ -32,7 +32,7 @@ SOFTWARE.
 
 Source: https://github.com/salzberg-lab/PSAURON
 
-The embedded ONNX model was exported from the pinned PSAURON model state.
+TD2RS invokes the pinned external PSAURON/PyTorch implementation for model scoring.
 
 MIT License
 

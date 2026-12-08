@@ -1,7 +1,6 @@
 // M3: TD2.Predict v1.1.0 semantics with an external PSAURON engine.
 use crate::io::Readfq;
 use clap::{CommandFactory, Parser};
-use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Write};
@@ -58,16 +57,13 @@ pub struct PredictArgs {
     output_dir: String,
     #[arg(short = 'v', long, default_value_t = false)]
     verbose: bool,
-    /// Parallel external PSAURON partitions or ONNX batch workers (auto, capped at 16).
-    #[arg(short = '@', long = "threads", default_value_t = default_predict_threads())]
-    threads: usize,
+    /// Explicit CPU PSAURON partitions. Omit to auto-select one GPU worker or CPU workers.
+    #[arg(short = '@', long = "threads")]
+    threads: Option<usize>,
     /// Reuse an existing output-dir/psauron_score.csv (explicit opt-in).
     #[arg(long, default_value_t = false)]
     reuse_psauron: bool,
-    /// Scoring backend: parallel external PSAURON (default) or portable embedded ONNX.
-    #[arg(long, default_value = "external", value_parser = ["external", "onnx"])]
-    psauron_engine: String,
-    /// Pass -c to PSAURON (new optional TD2RS flag).
+    /// Force CPU when -@ is omitted; explicit -@ always implies CPU.
     #[arg(long, default_value_t = false)]
     psauron_cpu: bool,
 }
@@ -166,7 +162,7 @@ fn run(mut args: PredictArgs) -> Result<(), String> {
 
     println!("Step 1: Running PSAURON. This can take awhile, set -v to track progress.");
     println!("Citation: M. J. Sommer, A. Zimin, S. L. Salzberg, PSAURON: a tool for assessing protein annotation across a broad range of species. NAR Genom. Bioinform. 7, lqae189 (2025).");
-    run_psauron(&args, &p_cds, &p_score, &output_dir)?;
+    run_psauron(&mut args, &p_cds, &p_score, &output_dir)?;
     let scores = load_scores(&p_score, args.psauron_all_frame, args.psauron_cutoff)?;
 
     let mut length_selected = BTreeSet::new();
@@ -859,191 +855,6 @@ pub fn length_at_fdr(transcript_length: usize, gc: f64, fdr: f64) -> f64 {
     (mu - beta * (-(1.0 - fdr_multiframe).ln()).ln()) * 3.0
 }
 
-fn psauron_translate(seq: &str) -> Result<Vec<u8>, String> {
-    let normalized = seq.to_ascii_uppercase().replace('N', "A");
-    let translator =
-        td2rs_core::translator::Translator::new(1, false, false).map_err(|e| e.to_string())?;
-    let translation = translator
-        .translate(&normalized)
-        .map_err(|e| e.to_string())?;
-    Ok(translation.protein.bytes().filter(|b| *b != b'*').collect())
-}
-
-fn psauron_translate_alternate(seq: &str) -> Result<Vec<u8>, String> {
-    let aa = psauron_translate(seq)?;
-    if aa.is_empty() {
-        // PSAURON 1.1.3 substitutes this sentinel for an all-stop/empty ARF.
-        Ok(b"GALDALFELVIS".to_vec())
-    } else {
-        Ok(aa)
-    }
-}
-
-fn psauron_reverse_complement(seq: &str) -> String {
-    seq.bytes()
-        .rev()
-        .map(|b| match b {
-            b'A' => 'T',
-            b'T' => 'A',
-            b'G' => 'C',
-            b'C' => 'G',
-            _ => 'A',
-        })
-        .collect()
-}
-
-fn psauron_tail(seq: &str, start: usize) -> &str {
-    if start >= seq.len() {
-        ""
-    } else {
-        &seq[start..]
-    }
-}
-
-fn psauron_is_protein(score: f64, out_of_frame_mean: f64, all_frame: bool, cutoff: f64) -> bool {
-    // PSAURON's --outframe stays at its default 0.5: TD2/external only passes
-    // --inframe, including when --precise changes the in-frame cutoff to 0.9.
-    score >= cutoff && (!all_frame || out_of_frame_mean <= 0.5)
-}
-
-fn score_aa_sequences(sequences: &[Vec<u8>], threads: usize) -> Result<Vec<f64>, String> {
-    if sequences.is_empty() {
-        return Ok(Vec::new());
-    }
-    let lengths: Vec<usize> = sequences.iter().map(Vec::len).collect();
-    let order = td2rs_infer::numpy_argsort_lengths(&lengths)?;
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads.max(1))
-        .build()
-        .map_err(|e| e.to_string())?;
-    // Each rayon worker optimizes the embedded model once. Indexed par_chunks
-    // collect keeps global batch order; unscrambling restores input order.
-    let chunk_results: Vec<Result<Vec<f64>, String>> = pool.install(|| {
-        order
-            .par_chunks(100)
-            .map_init(td2rs_infer::OnnxScorer::embedded, |scorer, chunk| {
-                let scorer = scorer.as_ref().map_err(|e| e.clone())?;
-                let batch: Vec<Vec<u8>> = chunk.iter().map(|i| sequences[*i].clone()).collect();
-                scorer.score_batch(&batch)
-            })
-            .collect()
-    });
-    let mut scores = vec![0.0; sequences.len()];
-    for (chunk, values) in order.chunks(100).zip(chunk_results) {
-        let values = values?;
-        if values.len() != chunk.len() {
-            return Err("ONNX batch score count mismatch".to_string());
-        }
-        for (i, value) in chunk.iter().zip(values) {
-            scores[*i] = value;
-        }
-    }
-    Ok(scores)
-}
-fn python_round5(value: f64) -> String {
-    let mut text = format!("{value:.5}");
-    if let Some(dot) = text.find('.') {
-        while text.len() > dot + 2 && text.ends_with('0') {
-            text.pop();
-        }
-    }
-    text
-}
-
-fn run_psauron_onnx(args: &PredictArgs, cds: &Path, score: &Path) -> Result<(), String> {
-    println!("Using embedded ONNX PSAURON 1.1.3 model (tract backend)");
-    println!("Embedded ONNX batch threads: {}", args.threads.max(1));
-    let records = load_readfq(cds.to_str().ok_or("non-UTF8 CDS path")?)?;
-    if records.is_empty() {
-        return Err("no CDS records to score".to_string());
-    }
-    let mut inframe = Vec::with_capacity(records.len());
-    let mut alternate: Vec<Vec<u8>> = Vec::new();
-    for (name, seq, _) in &records {
-        if !seq.is_ascii() {
-            return Err(format!("non-ASCII CDS sequence in PSAURON record {name}"));
-        }
-        inframe.push(psauron_translate(seq)?);
-        if args.psauron_all_frame {
-            let normalized = seq.to_ascii_uppercase().replace('N', "A");
-            let rc = psauron_reverse_complement(&normalized);
-            for frame in [
-                psauron_tail(&normalized, 1).to_string(),
-                psauron_tail(&normalized, 2).to_string(),
-                rc.clone(),
-                psauron_tail(&rc, 1).to_string(),
-                psauron_tail(&rc, 2).to_string(),
-            ] {
-                alternate.push(psauron_translate_alternate(&frame)?);
-            }
-        }
-    }
-    let in_scores = score_aa_sequences(&inframe, args.threads)?;
-    let alt_scores = if args.psauron_all_frame {
-        score_aa_sequences(&alternate, args.threads)?
-    } else {
-        Vec::new()
-    };
-    let mut rows = Vec::new();
-    let mut true_count = 0usize;
-    for (i, (name, _, _)) in records.iter().enumerate() {
-        let score = in_scores[i];
-        let mut alt = [0.0; 5];
-        let mut mean = 0.0;
-        if args.psauron_all_frame {
-            alt.copy_from_slice(&alt_scores[i * 5..i * 5 + 5]);
-            mean = alt.iter().sum::<f64>() / 5.0;
-        }
-        let is_protein =
-            psauron_is_protein(score, mean, args.psauron_all_frame, args.psauron_cutoff);
-        if is_protein {
-            true_count += 1;
-        }
-        rows.push((name.replace(',', ""), score, alt, mean, is_protein));
-    }
-    let overall = true_count as f64 / rows.len() as f64 * 100.0;
-    let mut out = BufWriter::new(File::create(score).map_err(|e| e.to_string())?);
-    writeln!(out, "TD2RS.Predict embedded ONNX PSAURON 1.1.3").map_err(|e| e.to_string())?;
-    writeln!(out, "psauron score: {:.1}", overall).map_err(|e| e.to_string())?;
-    if args.psauron_all_frame {
-        writeln!(
-            out,
-            "NOTE: alternate reading frames may not contain valid ORFs"
-        )
-        .map_err(|e| e.to_string())?;
-        writeln!(out, "description,psauron_is_protein,in_frame_score,forward_frame2_score,forward_frame3_score,reverse_frame1_score,reverse_frame2_score,reverse_frame3_score,mean_out_of_frame_score").map_err(|e| e.to_string())?;
-        for (name, score, alt, mean, is_protein) in rows {
-            writeln!(
-                out,
-                "{name},{},{},{},{},{},{},{},{}",
-                if is_protein { "True" } else { "False" },
-                python_round5(score),
-                python_round5(alt[0]),
-                python_round5(alt[1]),
-                python_round5(alt[2]),
-                python_round5(alt[3]),
-                python_round5(alt[4]),
-                python_round5(mean)
-            )
-            .map_err(|e| e.to_string())?;
-        }
-    } else {
-        writeln!(out, "description,psauron_is_protein,in-frame_score")
-            .map_err(|e| e.to_string())?;
-        for (name, score, _, _, is_protein) in rows {
-            writeln!(
-                out,
-                "{name},{},{}",
-                if is_protein { "True" } else { "False" },
-                python_round5(score)
-            )
-            .map_err(|e| e.to_string())?;
-        }
-    }
-    out.flush().map_err(|e| e.to_string())?;
-    Ok(())
-}
-
 fn psauron_command(args: &PredictArgs, input: &Path, output: &Path) -> Command {
     let mut cmd = Command::new("psauron");
     cmd.arg("-i")
@@ -1067,8 +878,73 @@ fn psauron_command(args: &PredictArgs, input: &Path, output: &Path) -> Command {
     cmd
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RuntimeChoice {
+    threads: usize,
+    force_cpu: bool,
+    use_gpu: bool,
+}
+
+fn choose_runtime(
+    requested_threads: Option<usize>,
+    cpu_flag: bool,
+    gpu_available: bool,
+) -> Result<RuntimeChoice, String> {
+    if requested_threads == Some(0) {
+        return Err("-@/--threads must be at least 1".to_string());
+    }
+    if let Some(threads) = requested_threads {
+        // Explicit parallelism is the measured multi-process CPU path. Never
+        // silently fan out multiple PyTorch workers onto the same GPU.
+        return Ok(RuntimeChoice {
+            threads,
+            force_cpu: true,
+            use_gpu: false,
+        });
+    }
+    if cpu_flag || !gpu_available {
+        return Ok(RuntimeChoice {
+            threads: default_predict_threads(),
+            force_cpu: true,
+            use_gpu: false,
+        });
+    }
+    Ok(RuntimeChoice {
+        threads: 1,
+        force_cpu: false,
+        use_gpu: true,
+    })
+}
+
+fn detect_psauron_gpu() -> Result<bool, String> {
+    let code = r#"import torch; print("1" if torch.cuda.is_available() or torch.backends.mps.is_available() else "0")"#;
+    for python in ["python", "python3"] {
+        match Command::new(python).arg("-c").arg(code).output() {
+            Ok(output) if output.status.success() => {
+                return match std::str::from_utf8(&output.stdout).map(str::trim) {
+                    Ok("1") => Ok(true),
+                    Ok("0") => Ok(false),
+                    other => Err(format!(
+                        "unexpected PyTorch GPU detection output: {:?}",
+                        other
+                    )),
+                };
+            }
+            Ok(output) => {
+                return Err(format!(
+                    "PyTorch GPU detection failed: {}; use -@N or --psauron-cpu for explicit CPU mode",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("failed to start {python} for GPU detection: {e}")),
+        }
+    }
+    Err("external auto mode requires Python with PyTorch on PATH; use -@N or --psauron-cpu for CPU mode".to_string())
+}
+
 fn run_psauron(
-    args: &PredictArgs,
+    args: &mut PredictArgs,
     cds: &Path,
     score: &Path,
     output_dir: &Path,
@@ -1083,34 +959,53 @@ fn run_psauron(
         println!("Reusing existing PSAURON scores at {}", score.display());
         return Ok(());
     }
-    if args.psauron_engine == "onnx" {
-        return run_psauron_onnx(args, cds, score);
+    let gpu_available = if args.threads.is_none() && !args.psauron_cpu {
+        detect_psauron_gpu()?
+    } else {
+        false
+    };
+    let choice = choose_runtime(args.threads, args.psauron_cpu, gpu_available)?;
+    args.psauron_cpu = choice.force_cpu;
+    if choice.use_gpu {
+        println!("Using external PSAURON: auto-detected GPU, one worker");
+    } else if args.threads.is_some() {
+        println!(
+            "Using external PSAURON: explicit -@{}, CPU enforced",
+            choice.threads
+        );
+    } else {
+        println!(
+            "Using external PSAURON: automatic CPU mode, partitions={}",
+            choice.threads
+        );
     }
-    if args.threads <= 1 {
-        println!("Using external PSAURON: one process (Python/PSAURON required)");
+    if choice.threads <= 1 {
         let mut cmd = psauron_command(args, cds, score);
         let status = if args.verbose {
-            cmd.status()
-                .map_err(|e| format!("failed to start psauron: {e}; external mode requires Python/PSAURON on PATH (or use --psauron-engine onnx)"))?
+            cmd.status().map_err(|e| {
+                format!(
+                    "failed to start psauron: {e}; external mode requires Python/PSAURON on PATH"
+                )
+            })?
         } else {
             cmd.stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status()
-                .map_err(|e| format!("failed to start psauron: {e}; external mode requires Python/PSAURON on PATH (or use --psauron-engine onnx)"))?
+                .map_err(|e| format!("failed to start psauron: {e}; external mode requires Python/PSAURON on PATH"))?
         };
         if !status.success() {
             return Err(format!("psauron exited with {status}"));
         }
         return Ok(());
     }
-    run_psauron_parallel(args, cds, score, output_dir)
+    run_psauron_parallel(args, cds, score, output_dir, choice.threads)
 }
-
 fn run_psauron_parallel(
     args: &PredictArgs,
     cds: &Path,
     score: &Path,
     output_dir: &Path,
+    threads: usize,
 ) -> Result<(), String> {
     let parts = output_dir.join(format!(".td2rs_psauron_parts_{}", std::process::id()));
     // Never recursively delete a fixed user-visible directory. A per-process
@@ -1140,7 +1035,7 @@ fn run_psauron_parallel(
     let sorted_indices = td2rs_infer::numpy_argsort_lengths(&aa_lengths)
         .map_err(|e| format!("NumPy-compatible PSAURON argsort failed: {e}"))?;
     let batches: Vec<Vec<usize>> = sorted_indices.chunks(100).map(|x| x.to_vec()).collect();
-    let jobs = args.threads.min(batches.len());
+    let jobs = threads.min(batches.len());
     println!(
         "Using external PSAURON: parallel partitions={jobs}, batch_size=100 (Python/PSAURON required)"
     );
@@ -1186,7 +1081,7 @@ fn run_psauron_parallel(
                     let _ = child.kill();
                     let _ = child.wait();
                 }
-                return Err(format!("failed to start psauron partition {i}: {e}; external mode requires Python/PSAURON on PATH (or use --psauron-engine onnx)"));
+                return Err(format!("failed to start psauron partition {i}: {e}; external mode requires Python/PSAURON on PATH"));
             }
         }
     }
@@ -1306,54 +1201,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn engine_defaults_prefer_external_and_bounded_parallelism() {
+    fn runtime_explicit_threads_always_force_cpu() {
+        for gpu in [false, true] {
+            let choice = choose_runtime(Some(8), false, gpu).unwrap();
+            assert_eq!(choice.threads, 8);
+            assert!(choice.force_cpu);
+            assert!(!choice.use_gpu);
+        }
+        assert!(choose_runtime(Some(0), false, true).is_err());
+    }
+
+    #[test]
+    fn runtime_omitted_threads_use_single_gpu_when_available() {
+        let choice = choose_runtime(None, false, true).unwrap();
+        assert_eq!(choice.threads, 1);
+        assert!(!choice.force_cpu);
+        assert!(choice.use_gpu);
+    }
+
+    #[test]
+    fn runtime_omitted_threads_without_gpu_use_bounded_cpu() {
+        for cpu_flag in [false, true] {
+            let choice = choose_runtime(None, cpu_flag, false).unwrap();
+            assert!((1..=16).contains(&choice.threads));
+            assert!(choice.force_cpu);
+            assert!(!choice.use_gpu);
+        }
+        let forced = choose_runtime(None, true, true).unwrap();
+        assert!(forced.force_cpu && !forced.use_gpu);
+    }
+
+    #[test]
+    fn cli_preserves_whether_threads_were_explicit() {
         let args = PredictArgs::try_parse_from(["TD2RS.Predict", "-t", "input.fa"])
             .expect("default Predict arguments");
-        assert_eq!(args.psauron_engine, "external");
-        assert!((1..=16).contains(&args.threads));
-    }
-
-    #[test]
-    fn engine_onnx_remains_explicitly_selectable() {
-        let args = PredictArgs::try_parse_from([
-            "TD2RS.Predict",
-            "-t",
-            "input.fa",
-            "--psauron-engine",
-            "onnx",
-            "-@",
-            "3",
-        ])
-        .expect("explicit ONNX arguments");
-        assert_eq!(args.psauron_engine, "onnx");
-        assert_eq!(args.threads, 3);
-    }
-
-    #[test]
-    fn psauron_empty_alternate_frame_uses_sentinel() {
-        assert_eq!(psauron_translate("TAATAA").unwrap(), b"".to_vec());
-        assert_eq!(
-            psauron_translate_alternate("TAATAA").unwrap(),
-            b"GALDALFELVIS".to_vec()
-        );
-        assert_eq!(
-            psauron_translate_alternate("ATGGCC").unwrap(),
-            b"MA".to_vec()
-        );
-    }
-
-    #[test]
-    fn psauron_short_frames_and_cutoffs_match_python() {
-        assert_eq!(psauron_tail("", 1), "");
-        assert_eq!(psauron_tail("A", 1), "");
-        assert_eq!(psauron_tail("A", 2), "");
-        assert_eq!(psauron_tail("AT", 2), "");
-        assert_eq!(psauron_tail("ATG", 2), "G");
-        assert!(!psauron_is_protein(0.95, 0.70, true, 0.5));
-        assert!(!psauron_is_protein(0.95, 0.70, true, 0.9));
-        assert!(psauron_is_protein(0.95, 0.40, true, 0.9));
-        assert!(psauron_is_protein(0.90, 0.90, false, 0.9));
-        assert!(!psauron_is_protein(0.89, 0.0, false, 0.9));
+        assert_eq!(args.threads, None);
+        let args = PredictArgs::try_parse_from(["TD2RS.Predict", "-t", "input.fa", "-@", "3"])
+            .expect("explicit CPU partitions");
+        assert_eq!(args.threads, Some(3));
     }
 
     #[test]

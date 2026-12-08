@@ -1,6 +1,6 @@
 # TD2RS
 
-TD2RS 0.1.0 is a Rust implementation of the TD2 1.1.0 LongOrfs/Predict workflow, with deterministic parallel execution and two PSAURON scoring backends.
+TD2RS 0.2.0 is a Rust implementation of the TD2 1.1.0 LongOrfs/Predict workflow, using the original PSAURON/PyTorch installation for model inference.
 
 ## Components
 
@@ -8,11 +8,11 @@ TD2RS 0.1.0 is a Rust implementation of the TD2 1.1.0 LongOrfs/Predict workflow,
 - `TD2RS.Predict`: dynamic/strict length filtering, homology integration, deterministic best-ORF selection, and TD2-compatible final outputs.
 - `TD2RS`: multicall entry point; `td2rs longorfs` and `td2rs predict` subcommands are also available.
 
-The default Predict backend is parallel external PSAURON. Rust handles orchestration and selection while the original PSAURON/PyTorch installation performs model inference. An embedded ONNX/tract backend remains available for portable, Python-free execution.
+Rust handles Predict orchestration, PSAURON batch partitioning, score merging and selection. External Python, PSAURON and PyTorch are required for model inference. The former embedded ONNX/tract backend has been removed.
 
 ## Build
 
-A Rust toolchain capable of the 2021 edition is required.
+A Rust toolchain capable of the 2021 edition and a C++17 compiler for the NumPy-compatible sorting shim are required.
 
 ```bash
 cargo build --release -p td2rs-cli
@@ -34,40 +34,34 @@ Run both stages into the same output directory:
 
 ```bash
 TD2RS.LongOrfs -t transcripts.fa -O result -@8
-TD2RS.Predict -t transcripts.fa -O result -@16 --psauron-cpu
+TD2RS.Predict -t transcripts.fa -O result -@16
 ```
 
-For the default external Predict backend, `psauron` and its Python environment must be on PATH. The pinned validation environment used TD2 1.1.0, PSAURON 1.1.3, PyTorch 2.15.0+cpu and NumPy 1.26.4. Each external worker loads Python/PyTorch, so reduce `-@` on smaller machines. If omitted, `-@` uses available CPUs capped at 16.
+For Predict, `psauron` and its Python/PyTorch environment must be on PATH.
 
-For Python-free inference, explicitly select the portable backend:
+## Predict CPU/GPU selection
 
-```bash
-TD2RS.Predict -t transcripts.fa -O result --psauron-engine onnx -@16
-```
+| Invocation | Runtime behavior |
+|---|---|
+| `-@N` | Always use N external CPU partitions, even when a GPU is available. |
+| No `-@`, GPU available | Use one external PSAURON GPU worker. |
+| No `-@`, no GPU | Automatically use CPU partitions, capped at 16. |
+| No `-@`, `--psauron-cpu` | Force automatic CPU partitions even when a GPU is available. |
+| `--reuse-psauron` | Reuse scores without GPU detection or model inference. |
 
-The portable backend is retained for deployment convenience rather than speed.
+Explicit `-@N` always passes PSAURON `-c`; it is the measured multi-process CPU mode. Automatic GPU mode deliberately uses one worker to avoid multiple processes competing for the same GPU.
+
+Each external CPU worker loads Python/PyTorch, so reduce `-@` on smaller machines. The pinned validation environment used TD2 1.1.0, PSAURON 1.1.3, PyTorch 2.15.0+cpu and NumPy 1.26.4.
 
 ## Validated behavior
 
-The v0.1.0 validation corpus included the TD2 MANE fixture and an Arabidopsis IsoSeq transcriptome with 26,257 transcripts and 56,127 LongOrfs ORFs.
+TD2RS 0.2.0 passed 69 Rust workspace tests, including explicit-CPU, automatic-CPU and simulated-GPU runtime decisions. Clean-build MANE checks passed LongOrfs 3/3 and Predict 5/5 for omitted `-@`, explicit `-@4`, and `--psauron-cpu`; score reuse also passed with an empty PATH.
 
-- TD2 official pytest: 109/109 passed.
-- Rust workspace: 71 tests passed.
-- MANE default, all-frame and precise+all-frame passed for external 1/2/4 partitions and explicit ONNX with an empty PATH.
-- Five interleaved IsoSeq Predict comparisons passed the established tie-aware parity rules.
-- Mean Predict wall time was 48.175 seconds for TD2RS external at 16 partitions versus 158.292 seconds for TD2, a 3.285746x speedup.
-- Mean peak process-tree RSS was 7239.543 MiB with 33 processes for external TD2RS versus 1607.876 MiB with 3 processes for TD2.
+The previous v0.1.0 release passed TD2 official pytest 109/109 and 71 Rust workspace tests. Its five interleaved Arabidopsis IsoSeq Predict comparisons passed the established tie-aware parity rules. Mean external Predict wall time was 48.175 seconds at 16 CPU partitions versus 158.292 seconds for TD2, a 3.285746x speedup, with 7239.543 MiB mean peak process-tree RSS and 33 processes.
 
 Predict parity uses empirically characterized unstable equal-length ties. Outside that documented whitelist, pep/cds/gff3 are byte-identical and BED is compared as a multiset.
 
-## Known boundaries
-
-- External Predict requires Python, PSAURON and PyTorch.
-- The ONNX/tract backend is slower than external PyTorch and is intended for portable deployment.
-- LongOrfs 8-core strong-scaling efficiency remains 34.6466%, below the exploratory 80% target; that target is not claimed as achieved.
-- Multi-species benchmarks and PyTransDecoder/Perl TransDecoder comparisons are future work.
-
-Prebuilt multicall binaries and SHA256 checksums are attached to the GitHub v0.1.0 Release.
+LongOrfs 8-core strong-scaling efficiency remains 34.6466%, below the exploratory 80% target; that target is not claimed as achieved. Multi-species benchmarks and PyTransDecoder/Perl TransDecoder comparisons are future work.
 
 ## Citation and upstream projects
 
