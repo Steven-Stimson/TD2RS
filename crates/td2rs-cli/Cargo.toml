@@ -1,0 +1,18 @@
+[package]
+name = "td2rs-cli"
+version = "0.1.0"
+edition = "2021"
+description = "TD2RS CLI: TD2RS.LongOrfs / TD2RS.Predict / TD2RS multicall binary (TD2 v1.1.0-compatible)"
+license = "MIT"
+
+[dependencies]
+td2rs-core = { path = "../td2rs-core" }
+clap = { version = "4", features = ["derive"] }
+anyhow = "1"
+libc = "0.2"
+rayon = "1.12"
+crossbeam-channel = "0.5.17"
+rusty-rapidgzip = "0.2.2"
+mimalloc = "0.1"
+flate2 = "1"
+td2rs-infer = { path = "../td2rs-infer" }

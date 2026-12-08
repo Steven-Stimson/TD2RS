@@ -1,0 +1,11 @@
+[package]
+name = "td2rs-infer"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+tract-onnx = "0.21"
+
+[build-dependencies]
+cc = "1"

@@ -1,0 +1,7 @@
+/target/
+/output/
+/bin/
+*.run.log
+*_run.log
+*_exit_code.log
+__pycache__/

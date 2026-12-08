@@ -1,0 +1,9 @@
+[workspace]
+members = ["crates/td2rs-core", "crates/td2rs-cli", "crates/td2rs-infer"]
+resolver = "2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
