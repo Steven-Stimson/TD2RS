@@ -9,14 +9,6 @@ use std::process::{Command, Stdio};
 
 const EULER_GAMMA: f64 = 0.5772156649015329;
 
-fn default_predict_threads() -> usize {
-    // Each external worker loads Python/PyTorch. Auto-parallelize for speed,
-    // but cap the default to avoid unbounded process/memory fan-out.
-    std::thread::available_parallelism()
-        .map(|n| n.get().min(16))
-        .unwrap_or(1)
-}
-
 #[derive(Parser, Debug)]
 #[command(
     name = "TD2RS.Predict",
@@ -57,7 +49,7 @@ pub struct PredictArgs {
     output_dir: String,
     #[arg(short = 'v', long, default_value_t = false)]
     verbose: bool,
-    /// Explicit CPU PSAURON partitions. Omit to auto-select one GPU worker or CPU workers.
+    /// Explicit CPU PSAURON partitions. Omit to auto-select one GPU or CPU worker.
     #[arg(short = '@', long = "threads")]
     threads: Option<usize>,
     /// Reuse an existing output-dir/psauron_score.csv (explicit opt-in).
@@ -904,7 +896,7 @@ fn choose_runtime(
     }
     if cpu_flag || !gpu_available {
         return Ok(RuntimeChoice {
-            threads: default_predict_threads(),
+            threads: 1,
             force_cpu: true,
             use_gpu: false,
         });
@@ -1220,10 +1212,10 @@ mod tests {
     }
 
     #[test]
-    fn runtime_omitted_threads_without_gpu_use_bounded_cpu() {
+    fn runtime_omitted_threads_without_gpu_use_single_cpu() {
         for cpu_flag in [false, true] {
             let choice = choose_runtime(None, cpu_flag, false).unwrap();
-            assert!((1..=16).contains(&choice.threads));
+            assert_eq!(choice.threads, 1);
             assert!(choice.force_cpu);
             assert!(!choice.use_gpu);
         }
