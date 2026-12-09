@@ -1,6 +1,6 @@
 # TD2RS
 
-TD2RS 0.2.2 is a Rust implementation of the TD2 1.1.0 LongOrfs/Predict workflow.
+TD2RS 0.1.0 is a Rust implementation of the TD2 1.1.0 LongOrfs/Predict workflow.
 
 ## Quick start
 
