@@ -33,7 +33,6 @@ The benchmark compared TD2 1.1.0 with TD2RS 0.2.2 on one machine with an NVIDIA 
 ## Citation and upstream projects
 
 TD2RS is derived from and validated against [TD2](https://github.com/Markusjsommer/TD2). 
-Please cite TD2 and PSAURON when using their algorithms or model.
 
 - TD2: Mao A, Ji HJ, Haas BJ, Salzberg SL, Sommer MJ. *TD2: finding protein coding regions in transcripts*. bioRxiv 2025.04.13.648579.
 - PSAURON: Sommer MJ, Zimin A, Salzberg SL. *PSAURON: a tool for assessing protein annotation across a broad range of species*. NAR Genomics and Bioinformatics 7, lqae189 (2025).
