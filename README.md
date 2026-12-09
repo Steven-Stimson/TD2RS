@@ -5,17 +5,17 @@ TD2RS 0.2.2 is a Rust implementation of the TD2 1.1.0 LongOrfs/Predict workflow.
 ## Quick start
 
 ```bash
-TD2RS.LongOrfs -t transcripts.fa -O result -@8
-TD2RS.Predict -t transcripts.fa -O result -@16
+TD2RS.LongOrfs -@ 8 -t transcripts.fa -O result
+TD2RS.Predict -@ 16 -t transcripts.fa -O result
 ```
 
 ## Predict CPU/GPU selection
 
 | Invocation | Runtime behavior |
 |---|---|
-| `-@N` | Use up to N external CPU workers, bounded by the number of candidate ORFs, even when a GPU is available. |
-| No `-@`, GPU available | Use one external PSAURON GPU worker. |
-| No `-@`, no GPU | Use one external PSAURON CPU worker. |
+| `-@ N` | Use up to N external CPU workers, bounded by the number of candidate ORFs, even when a GPU is available. |
+| No `-@ N`, GPU available | Use one external PSAURON GPU worker. |
+| No `-@ N`, no GPU | Use one external PSAURON CPU worker. |
 
 
 ## Benchmark
