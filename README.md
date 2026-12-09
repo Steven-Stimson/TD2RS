@@ -51,7 +51,7 @@ Predict accepts MMseqs2 `.m8`, BLASTP `-outfmt 6`, and HMMER `--domtblout` or `-
 
 Explicit `-@N` always passes PSAURON `-c`; it is the measured multi-process CPU mode. Automatic GPU mode deliberately uses one worker to avoid multiple processes competing for the same GPU.
 
-Each external CPU worker loads Python/PyTorch, so reduce `-@` on smaller machines. The pinned validation environment used TD2 1.1.0, PSAURON 1.1.3, PyTorch 2.15.0+cpu and NumPy 1.26.4.
+Each external CPU worker loads Python/PyTorch, so reduce `-@` on smaller machines. Predict preserves whole PSAURON batches when enough batches exist to fill the workers. On smaller inputs it splits batches, which can change low-order digits in PSAURON scores. The pinned validation environment used TD2 1.1.0, PSAURON 1.1.3, PyTorch 2.15.0+cpu and NumPy 1.26.4.
 
 ## Validated behavior
 

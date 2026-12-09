@@ -990,6 +990,29 @@ fn run_psauron(
     }
     run_psauron_parallel(args, cds, score, output_dir, choice.threads)
 }
+fn partition_psauron_records(sorted_indices: &[usize], threads: usize) -> Vec<Vec<usize>> {
+    const BATCH_SIZE: usize = 100;
+    let jobs = threads.min(sorted_indices.len());
+    let mut partitions = vec![Vec::new(); jobs];
+
+    if jobs <= sorted_indices.len().div_ceil(BATCH_SIZE) {
+        for (batch_index, batch) in sorted_indices.chunks(BATCH_SIZE).enumerate() {
+            partitions[batch_index % jobs].extend_from_slice(batch);
+        }
+    } else {
+        // Split the input when whole batches cannot occupy all requested workers.
+        let base_size = sorted_indices.len() / jobs;
+        let remainder = sorted_indices.len() % jobs;
+        let mut start = 0;
+        for (index, partition) in partitions.iter_mut().enumerate() {
+            let end = start + base_size + usize::from(index < remainder);
+            partition.extend_from_slice(&sorted_indices[start..end]);
+            start = end;
+        }
+    }
+    partitions
+}
+
 fn run_psauron_parallel(
     args: &PredictArgs,
     cds: &Path,
@@ -1007,9 +1030,8 @@ fn run_psauron_parallel(
     }
 
     // PSAURON sorts by stop-removed AA length and uses gene_batch_size=100.
-    // Assign whole global batches to workers. Re-sorting inside each worker then
-    // reconstructs exactly the original batch-size/padding groups, avoiding
-    // one-last-digit score drift from unrelated sequences sharing a tensor.
+    // Keep whole global batches when enough exist to occupy all workers.
+    // Keeping the padding groups limits changes to low-order score digits.
     let translator =
         td2rs_core::translator::Translator::new(1, false, false).map_err(|e| e.to_string())?;
     let mut aa_lengths = Vec::with_capacity(records.len());
@@ -1024,15 +1046,11 @@ fn run_psauron_parallel(
     // This preserves equal-length batch membership without a Python sidecar.
     let sorted_indices = td2rs_infer::numpy_argsort_lengths(&aa_lengths)
         .map_err(|e| format!("NumPy-compatible PSAURON argsort failed: {e}"))?;
-    let batches: Vec<Vec<usize>> = sorted_indices.chunks(100).map(|x| x.to_vec()).collect();
-    let jobs = threads.min(batches.len());
+    let partitions = partition_psauron_records(&sorted_indices, threads);
+    let jobs = partitions.len();
     println!(
         "Using external PSAURON: parallel partitions={jobs}, batch_size=100 (Python/PSAURON required)"
     );
-    let mut partitions: Vec<Vec<usize>> = (0..jobs).map(|_| Vec::new()).collect();
-    for (batch_index, batch) in batches.iter().enumerate() {
-        partitions[batch_index % jobs].extend(batch.iter().copied());
-    }
     let original_order: BTreeMap<String, usize> = records
         .iter()
         .enumerate()
@@ -1189,6 +1207,19 @@ fn run_psauron_parallel(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn psauron_partitions_use_workers_up_to_the_number_of_records() {
+        assert_eq!(
+            partition_psauron_records(&[0, 1, 2, 3, 4, 5, 6], 4),
+            [vec![0, 1], vec![2, 3], vec![4, 5], vec![6]]
+        );
+        assert_eq!(partition_psauron_records(&[0, 1], 4), [vec![0], vec![1]]);
+        let records: Vec<_> = (0..420).collect();
+        let partitions = partition_psauron_records(&records, 4);
+        assert_eq!(partitions[0], [&records[..100], &records[400..]].concat());
+        assert_eq!(partitions[3], records[300..400]);
+    }
 
     #[test]
     fn homology_ids_accept_spaces_tabs_and_comments() {
