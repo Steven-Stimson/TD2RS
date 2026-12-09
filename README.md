@@ -45,7 +45,7 @@ Predict accepts MMseqs2 `.m8`, BLASTP `-outfmt 6`, and HMMER `--domtblout` or `-
 
 | Invocation | Runtime behavior |
 |---|---|
-| `-@N` | Always use N external CPU partitions, even when a GPU is available. |
+| `-@N` | Use up to N external CPU workers, bounded by the number of candidate ORFs, even when a GPU is available. |
 | No `-@`, GPU available | Use one external PSAURON GPU worker. |
 | No `-@`, no GPU | Use one external PSAURON CPU worker. |
 
@@ -62,6 +62,24 @@ The previous v0.1.0 release passed TD2 official pytest 109/109 and 71 Rust works
 Predict parity uses empirically characterized unstable equal-length ties. Outside that documented whitelist, pep/cds/gff3 are byte-identical and BED is compared as a multiset.
 
 LongOrfs 8-core strong-scaling efficiency remains 34.6466%, below the exploratory 80% target; that target is not claimed as achieved. Multi-species benchmarks and PyTransDecoder/Perl TransDecoder comparisons are future work.
+
+## Expanded MANE benchmark
+
+The benchmark compared TD2 1.1.0 with TD2RS 0.2.2 on one machine with an NVIDIA GeForce RTX 4070 Ti SUPER. The input contains 60 renamed copies of the upstream [MANE test fixture](https://github.com/Markusjsommer/TD2/blob/7017b4d/tests/data/MANE_test_rna.fna), for 180 transcripts and 420 candidate ORFs.
+
+| Stage | Implementation and mode | Median wall time | Median peak host RSS |
+| --- | --- | ---: | ---: |
+| LongOrfs | TD2, `-@ 4` | 130.8 ms | 27.4 MiB |
+| LongOrfs | TD2RS, `-@ 4` | 8.6 ms | 34.1 MiB |
+| Predict | TD2, GPU | 2.062 s | 1,209 MiB |
+| Predict | TD2RS, automatic GPU | 2.521 s | 1,087 MiB |
+| Predict | TD2RS, `-@ 4` CPU (four workers) | 2.032 s | 2,467 MiB |
+
+LongOrfs ran five times per implementation with `-m 80 --complete-orfs-only -@ 4`. GNU `time` recorded peak RSS. The CDS, GFF3, and protein FASTA files were byte-identical. TD2RS completed the stage about 15 times as fast and used about 25% more peak host memory.
+
+Predict ran three times per mode using the same LongOrfs output and equivalent precomputed MMseqs2, BLASTP, and HMMER hits. TD2 read the ORF IDs extracted from the HMMER domain table. TD2RS read the domain table directly. Predict timings cover PSAURON inference and filtering. Peak host RSS is the maximum sampled sum across the process tree.
+
+All Predict modes selected the same 180 ORFs. CDS, GFF3, and protein FASTA files were byte-identical. BED records matched after sorting. On GPU, TD2RS took about 22% longer and used about 10% less peak host memory than TD2. TD2RS with four CPU workers took about as long as TD2 on GPU and used about twice the peak host memory.
 
 ## Citation and upstream projects
 
