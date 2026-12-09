@@ -52,9 +52,6 @@ pub struct PredictArgs {
     /// Explicit CPU PSAURON partitions. Omit to auto-select one GPU or CPU worker.
     #[arg(short = '@', long = "threads")]
     threads: Option<usize>,
-    /// Reuse an existing output-dir/psauron_score.csv (explicit opt-in).
-    #[arg(long, default_value_t = false)]
-    reuse_psauron: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -461,22 +458,42 @@ fn load_scores(
 
 fn load_tab_hits(path: &str) -> Result<BTreeSet<String>, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-    Ok(text
-        .lines()
-        .filter(|l| !l.is_empty())
-        .filter_map(|l| l.split('\t').next())
-        .map(str::to_string)
-        .collect())
+    Ok(hit_ids(&text, 0))
 }
 
 fn load_hmmer_hits(path: &str) -> Result<BTreeSet<String>, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-    Ok(text
-        .lines()
-        .filter(|l| !l.starts_with('#') && !l.is_empty())
-        .filter_map(|l| l.split('\t').next())
+    Ok(hmmer_hit_ids(&text))
+}
+
+fn hmmer_hit_ids(text: &str) -> BTreeSet<String> {
+    // HMMER writes its program metadata after the hits. For hmmscan, the
+    // ORF is the query. For hmmsearch and legacy ID lists, it comes first.
+    let is_hmmscan = text.lines().any(|line| {
+        line.trim_start()
+            .strip_prefix('#')
+            .and_then(|comment| comment.trim_start().strip_prefix("Program:"))
+            .is_some_and(|program| program.trim() == "hmmscan")
+    });
+    let is_domain_table = text.lines().any(|line| {
+        let mut fields = line.split_whitespace();
+        fields.next() == Some("#") && fields.nth(3) == Some("tlen")
+    });
+    let orf_column = match (is_hmmscan, is_domain_table) {
+        (true, true) => 3,
+        (true, false) => 2,
+        (false, _) => 0,
+    };
+    hit_ids(text, orf_column)
+}
+
+fn hit_ids(text: &str, orf_column: usize) -> BTreeSet<String> {
+    text.lines()
+        .map(str::trim_start)
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| line.split_whitespace().nth(orf_column))
         .map(str::to_string)
-        .collect())
+        .collect()
 }
 
 fn parse_gene_map(text: &str) -> BTreeMap<String, String> {
@@ -933,16 +950,6 @@ fn run_psauron(
     score: &Path,
     output_dir: &Path,
 ) -> Result<(), String> {
-    if args.reuse_psauron {
-        if !score.exists() {
-            return Err(format!(
-                "--reuse-psauron requested but {} is missing",
-                score.display()
-            ));
-        }
-        println!("Reusing existing PSAURON scores at {}", score.display());
-        return Ok(());
-    }
     let gpu_available = if args.threads.is_none() {
         detect_psauron_gpu()?
     } else {
@@ -1182,6 +1189,33 @@ fn run_psauron_parallel(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn homology_ids_accept_spaces_tabs_and_comments() {
+        assert_eq!(
+            hit_ids("  # comment\norf1\ttarget\n orf2   target\n\n", 0),
+            BTreeSet::from(["orf1".into(), "orf2".into()])
+        );
+    }
+
+    #[test]
+    fn hmmer_hit_ids_follow_program_and_table_type() {
+        let domain_header = "# target name accession tlen query name accession qlen";
+        for (text, expected) in [
+            (
+                format!("{domain_header}\nmodel - 100 orf - 200\n# Program: hmmscan"),
+                "orf",
+            ),
+            ("model - orf - 0.0\n# Program: hmmscan".into(), "orf"),
+            (
+                format!("{domain_header}\norf - 200 model - 100\n# Program: hmmsearch"),
+                "orf",
+            ),
+            ("orf\tlegacy-data".into(), "orf"),
+        ] {
+            assert_eq!(hmmer_hit_ids(&text), BTreeSet::from([expected.into()]));
+        }
+    }
 
     #[test]
     fn runtime_explicit_threads_always_use_cpu() {
