@@ -20,7 +20,7 @@ TD2RS.Predict -@ 16 -t transcripts.fa -O result
 
 ## Benchmark
 
-The benchmark compared TD2 1.1.0 with TD2RS 0.2.2 on one machine with an NVIDIA GeForce RTX 4070 Ti SUPER. The input contains 60 renamed copies of the upstream [MANE test fixture](https://github.com/Markusjsommer/TD2/blob/7017b4d/tests/data/MANE_test_rna.fna), for 180 transcripts and 420 candidate ORFs.
+The benchmark compared TD2 1.1.0 with TD2RS on one machine with an NVIDIA GeForce RTX 4070 Ti SUPER. The input contains 60 renamed copies of the upstream [MANE test fixture](https://github.com/Markusjsommer/TD2/blob/7017b4d/tests/data/MANE_test_rna.fna), for 180 transcripts and 420 candidate ORFs.
 
 | Stage | Implementation and mode | Median wall time | Median peak host RSS |
 | --- | --- | ---: | ---: |
