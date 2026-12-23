@@ -2,6 +2,11 @@
 
 TD2RS is a Rust implementation of the [TD2](https://github.com/Markusjsommer/TD2)
 
+## Install
+```
+conda install -c bioconda td2rs
+```
+
 ## Quick start
 
 ```bash
