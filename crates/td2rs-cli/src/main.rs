@@ -1,6 +1,6 @@
 // TD2RS multicall binary. TD2RS.LongOrfs is a byte-parity reimplementation of
-// TD2.LongOrfs (TD2 v1.1.0). argv[0] dispatch: TD2RS.LongOrfs / TD2RS.Predict /
-// TD2RS, plus `td2rs longorfs|predict` subcommand form.
+// TD2.LongOrfs (TD2 v1.1.0). argv[0] dispatch supports both TD2RS.* and
+// original TD2.* entry points, plus `td2rs longorfs|predict` subcommand form.
 mod io;
 mod parallel;
 mod predict;
@@ -165,7 +165,7 @@ fn main() {
     let prog = basename(argv.first().map(|s| s.as_str()).unwrap_or("td2rs"));
 
     let exit_code: i32 = match prog.as_str() {
-        "TD2RS.LongOrfs" => {
+        "TD2RS.LongOrfs" | "TD2.LongOrfs" => {
             if argv.len() == 1 {
                 // TD2 get_args(): no arguments -> --help, exit 0.
                 let mut cmd = LongOrfsArgs::command();
@@ -180,7 +180,7 @@ fn main() {
                 })
             }
         }
-        "TD2RS.Predict" => predict::entry(argv.clone()),
+        "TD2RS.Predict" | "TD2.Predict" => predict::entry(argv.clone()),
         _ => {
             // `td2rs longorfs ...` / `TD2RS longorfs ...` subcommand form.
             let rest: Vec<String> = argv.iter().skip(1).cloned().collect();
@@ -211,7 +211,8 @@ fn main() {
                         "TD2RS {} — Rust reimplementation of TD2 v1.1.0",
                         env!("CARGO_PKG_VERSION")
                     );
-                    println!("usage: td2rs longorfs|predict [options]  (or invoke via TD2RS.LongOrfs / TD2RS.Predict entry points)");
+                    println!("usage: td2rs longorfs|predict [options]");
+                    println!("entry points: TD2RS.LongOrfs / TD2RS.Predict (aliases: TD2.LongOrfs / TD2.Predict)");
                     0
                 }
             }

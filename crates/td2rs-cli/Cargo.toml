@@ -2,7 +2,7 @@
 name = "td2rs-cli"
 version = "0.1.0"
 edition = "2021"
-description = "TD2RS CLI: TD2RS.LongOrfs / TD2RS.Predict / TD2RS multicall binary (TD2 v1.1.0-compatible)"
+description = "TD2RS CLI: TD2RS/TD2 LongOrfs and Predict multicall binary (TD2 v1.1.0-compatible)"
 license = "MIT"
 
 [dependencies]

@@ -14,6 +14,8 @@ TD2RS.LongOrfs -@ 8 -t transcripts.fa -O result
 TD2RS.Predict -@ 16 -t transcripts.fa -O result
 ```
 
+The original `TD2.LongOrfs` and `TD2.Predict` command names are supported as equivalent aliases.
+
 ## Predict CPU/GPU selection
 
 | Invocation | Runtime behavior |
